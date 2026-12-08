@@ -3,7 +3,8 @@ import Foundation
 /// Reads event-driven session state written by the hook scripts into
 /// ~/.agent-status-board/sessions/*.json. This is the authoritative,
 /// accurate signal: Claude Code emits running/waitingReview/done via hooks,
-/// Codex emits done via the notify wrapper.
+/// Codex emits done via the notify wrapper. Grok Build's desktop app fires no
+/// hooks, so its sessions are read from Grok's own files (`grokDesktopTasks`).
 struct SessionEventCollector: TaskCollecting {
     let dir: URL
     /// Drop any unfinished entry not refreshed within this window (process likely died without cleanup).
@@ -28,6 +29,12 @@ struct SessionEventCollector: TaskCollecting {
     /// CC hooks, so the event record freezes at "running" forever — the
     /// transcript, not the stale record, is the truth about whether it's done.
     let idleAfter: TimeInterval
+    /// Grok Build's agent-host daemon directory (~/.grok/agent-host-daemon): its
+    /// `sessions/<id>/meta.json`, `projects/*/agent-transcripts/` (subagent
+    /// links) and `daemon.log` (turn state). The desktop app fires no hooks, so
+    /// these are read straight from disk — read-only.
+    let grokDaemonDir: URL
+    private let grokLog = GrokDaemonLogCache()
 
     init(
         dir: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -36,7 +43,9 @@ struct SessionEventCollector: TaskCollecting {
         runningStaleAfter: TimeInterval = 60 * 15,
         keepCompletedAfter: TimeInterval = 60 * 60 * 24 * 14,
         pendingApprovalAfter: TimeInterval = 90,
-        idleAfter: TimeInterval = 60
+        idleAfter: TimeInterval = 60,
+        grokDaemonDir: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".grok/agent-host-daemon")
     ) {
         self.dir = dir
         self.staleAfter = staleAfter
@@ -44,9 +53,27 @@ struct SessionEventCollector: TaskCollecting {
         self.keepCompletedAfter = keepCompletedAfter
         self.pendingApprovalAfter = pendingApprovalAfter
         self.idleAfter = idleAfter
+        self.grokDaemonDir = grokDaemonDir
     }
 
     func collect(now: Date) async -> [AgentTask] {
+        let names = SessionNames()
+        return eventRecordTasks(now: now, names: names) + grokTasks(now: now, names: names)
+    }
+
+    /// Grok Build desktop rows: sessions from meta.json, subagents folded into
+    /// their parent, state from daemon.log (parsed again only when it changed).
+    func grokTasks(now: Date, names: SessionNames) -> [AgentTask] {
+        Self.grokDesktopTasks(
+            in: grokDaemonDir.appendingPathComponent("sessions"), now: now, names: names,
+            idleAfter: idleAfter, staleAfter: staleAfter, keepCompletedAfter: keepCompletedAfter,
+            subagentParents: GrokDaemon.subagentParents(projectsDir: grokDaemonDir.appendingPathComponent("projects")),
+            log: grokLog.log(at: grokDaemonDir.appendingPathComponent("daemon.log"))
+        )
+    }
+
+    /// Codex / Claude Code sessions, from the hook-written state records.
+    private func eventRecordTasks(now: Date, names: SessionNames) -> [AgentTask] {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: nil,
@@ -57,7 +84,6 @@ struct SessionEventCollector: TaskCollecting {
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
-        let names = SessionNames()
 
         // Hide sessions whose underlying artifact is gone — a CC session the
         // user deleted (its transcript removed) or a Codex session they archived
@@ -103,6 +129,11 @@ struct SessionEventCollector: TaskCollecting {
                     guard !rawId.isEmpty, let url = liveCodex[rawId] else { continue }
                     if Self.codexIsHidden(url) { continue }
                 }
+            case .grok:
+                // Grok comes only from its own session files (grokDesktopTasks).
+                // No hook writes a grok record (cc-hook.sh skips GROK_HOOK_EVENT);
+                // skipping one here keeps a stray record from doubling a row.
+                continue
             default:
                 break
             }
@@ -176,6 +207,106 @@ struct SessionEventCollector: TaskCollecting {
             )
         }
         return tasks
+    }
+
+    /// Grok Build desktop sessions, one per `<id>/meta.json` under `dir`.
+    ///
+    /// Subagents (`subagentParents`, from the agent-transcripts tree) get no row
+    /// of their own: their turns count toward their top-level parent's row —
+    /// same call as hiding CC sub-agents (v1.26).
+    /// State comes from `log` (daemon.log) for the session and its subagents:
+    /// a tool call waiting for approval → needs you (red, "等待批准"); an open
+    /// turn → running; else done, dated max(updatedAtMs, latest turn end). When
+    /// the log knows nothing about the session (or there is no log), fall back
+    /// to `updatedAtMs` alone: within `idleAfter` → running, else done — never
+    /// the mtimes of `session.sqlite` / `-wal`, which launching the app or a DB
+    /// checkpoint touches for every session.
+    /// Archived sessions and unreadable / unparseable meta.json are skipped (never
+    /// throws). Retention reuses the hook sessions' constants.
+    /// Title: names.json session-id pin → meta title → workspace folder → "Grok 会话".
+    static func grokDesktopTasks(
+        in dir: URL, now: Date, names: SessionNames, idleAfter: TimeInterval,
+        staleAfter: TimeInterval, keepCompletedAfter: TimeInterval,
+        subagentParents: [String: String] = [:], log: GrokDaemonLog? = nil
+    ) -> [AgentTask] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let families = GrokDaemon.families(subagentParents)
+
+        var tasks: [AgentTask] = []
+        for entry in entries {
+            let metaURL = entry.appendingPathComponent("meta.json")
+            guard let data = try? Data(contentsOf: metaURL),
+                  let meta = try? JSONDecoder().decode(GrokSessionMeta.self, from: data),
+                  meta.isArchived != true,
+                  let updatedMs = meta.updatedAtMs, updatedMs.isFinite, updatedMs > 0 else { continue }
+
+            let sessionId = Self.nonBlank(meta.sessionId) ?? entry.lastPathComponent
+            if subagentParents[sessionId] != nil { continue }     // folded into its parent's row
+            let updatedAt = Date(timeIntervalSince1970: updatedMs / 1000)
+            var lastActivity = updatedAt
+            var note: String?
+            let status: AgentTaskStatus
+            switch log?.state(of: families[sessionId] ?? [sessionId], now: now) {
+            case .awaitingApproval(let last)?:
+                status = .waitingReview
+                note = "等待批准"
+                lastActivity = max(updatedAt, last ?? updatedAt)
+            case .running(let last)?:
+                status = .running
+                lastActivity = max(updatedAt, last ?? updatedAt)
+            case .finished(let lastEnd)?:
+                status = .done
+                lastActivity = max(updatedAt, lastEnd ?? updatedAt)
+            case nil:
+                status = now.timeIntervalSince(updatedAt) < idleAfter ? .running : .done
+            }
+            let age = now.timeIntervalSince(lastActivity)
+
+            // Same retention as the hook sessions: finished work stays for
+            // keepCompletedAfter; anything else ages out past staleAfter.
+            if status == .done {
+                if age > keepCompletedAfter { continue }
+            } else if age > staleAfter {
+                continue
+            }
+
+            let workspace = meta.workspacePaths?.first.flatMap { $0.isEmpty ? nil : $0 }
+            let title = names.name(forSessionId: sessionId)
+                ?? Self.nonBlank(meta.title)
+                ?? Self.folderName(workspace)
+                ?? "\(AgentSource.grok.displayName) 会话"
+
+            tasks.append(
+                AgentTask(
+                    id: "grok-\(sessionId)",
+                    source: .grok,
+                    title: title,
+                    workspace: workspace,
+                    status: status,
+                    lastActivityAt: lastActivity,
+                    summary: Self.summary(for: status),
+                    evidence: metaURL.path,
+                    note: note,
+                    sessionId: sessionId
+                )
+            )
+        }
+        return tasks
+    }
+
+    /// The string trimmed of surrounding whitespace, or nil when nothing is left.
+    private static func nonBlank(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+
+    /// A workspace's folder name, or nil for no path / the filesystem root.
+    private static func folderName(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        let name = (path as NSString).lastPathComponent
+        return (name.isEmpty || name == "/" || name == ".") ? nil : name
     }
 
     /// Claude Code session ids that still have a transcript on disk
@@ -351,4 +482,15 @@ private struct SessionEventRecord: Decodable, Sendable {
     let model: String?
     let lastTool: String?
     let summary: String?
+}
+
+/// The fields read from a Grok Build desktop session's meta.json (schemaVersion
+/// 1). All optional so a missing field degrades instead of failing the whole
+/// file; a field of the wrong type still fails the decode → the session is skipped.
+private struct GrokSessionMeta: Decodable, Sendable {
+    let sessionId: String?
+    let title: String?
+    let workspacePaths: [String]?
+    let updatedAtMs: Double?
+    let isArchived: Bool?
 }

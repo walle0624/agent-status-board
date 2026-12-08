@@ -14,6 +14,10 @@ import Foundation
 /// through a typed model — so any key the hooks add later (or that this build
 /// doesn't know about) survives untouched.
 enum SessionDismiss {
+    /// Where the hooks keep the board's own session records.
+    static let defaultSessionsDir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".agent-status-board/sessions")
+
     /// Marks the session record at `recordPath` as finished.
     ///
     /// Sets `status` to `done` and `updatedAt` to now, leaves every other field
@@ -21,12 +25,18 @@ enum SessionDismiss {
     /// so a hook writing at the same moment can never observe a half-written
     /// record. Never throws: any problem (missing file, unreadable JSON, a
     /// read-only directory) just returns false and leaves the file alone.
+    /// Only a record directly inside `sessionsDir` is ever written — never
+    /// another tool's file (e.g. a Grok meta.json) — anything else returns false.
     ///
-    /// - Parameter now: injected for tests; defaults to the current time.
+    /// - Parameters:
+    ///   - now: injected for tests; defaults to the current time.
+    ///   - sessionsDir: injected for tests; defaults to ~/.agent-status-board/sessions.
     @discardableResult
-    static func dismiss(recordPath: String, now: Date = Date()) -> Bool {
+    static func dismiss(recordPath: String, now: Date = Date(),
+                        sessionsDir: URL = defaultSessionsDir) -> Bool {
         guard !recordPath.isEmpty else { return false }
         let url = URL(fileURLWithPath: recordPath)
+        guard isRecord(url, in: sessionsDir) else { return false }
         guard let data = try? Data(contentsOf: url),
               let parsed = try? JSONSerialization.jsonObject(with: data),
               var record = parsed as? [String: Any] else {
@@ -53,6 +63,12 @@ enum SessionDismiss {
             try? FileManager.default.removeItem(at: tmp)
             return false
         }
+    }
+
+    /// Whether `file` sits directly inside `dir` (after resolving `..` and symlinks).
+    private static func isRecord(_ file: URL, in dir: URL) -> Bool {
+        let parent = file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path
+        return parent == dir.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     /// ISO8601 with fractional seconds in UTC — the shape

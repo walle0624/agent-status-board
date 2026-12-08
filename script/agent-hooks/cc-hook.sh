@@ -4,6 +4,17 @@
 # events to AgentStatusBoard session state + activity timeline.
 set -euo pipefail
 
+# Grok (the `grok` CLI / headless runs) inherits Claude Code's hooks from
+# ~/.claude/settings.json and runs this script with GROK_HOOK_EVENT set. Those
+# are not Claude Code sessions (they used to be recorded as claudeCode-<id>), and
+# the board reads Grok Build's desktop sessions from Grok's own files instead —
+# so record nothing and never start classify. Drain stdin first so the caller
+# never hits a broken pipe on a large payload.
+if [ -n "${GROK_HOOK_EVENT:-}" ]; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+
 EVENT="${1:-}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REC="$DIR/record.sh"

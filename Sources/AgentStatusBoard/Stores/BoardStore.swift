@@ -14,10 +14,13 @@ final class BoardStore: ObservableObject {
     @Published private(set) var codexUsage: ProviderUsage?
     @Published private(set) var claudeUsage: ProviderUsage?
     @Published private(set) var claudeUsageError: String?
+    /// Grok weekly usage, read passively from local files (never a grok process).
+    @Published private(set) var grokUsage: GrokUsage?
     /// Whether each tool is present locally — a tool the user doesn't have gets
     /// no usage row at all.
     @Published private(set) var codexAvailable = false
     @Published private(set) var claudeAvailable = false
+    @Published private(set) var grokAvailable = false
     /// Newer version available from the source GitHub repo, if any (drives the
     /// in-app "click to update" banner).
     @Published private(set) var availableUpdate: String?
@@ -32,6 +35,7 @@ final class BoardStore: ObservableObject {
     private var updateAttempt: UpdateAttempt?
     private var lastUsageAt: Date = .distantPast
     private var lastClaudeUsageAt: Date = .distantPast
+    private var lastGrokUsageAt: Date = .distantPast
     private var lastClaudeTokenRevision: Date?
     private var claudeUsageGeneration = UUID()
     private var lastUpdateCheck: Date = .distantPast
@@ -94,6 +98,7 @@ final class BoardStore: ObservableObject {
         if forceUsage {
             lastUsageAt = .distantPast
             lastClaudeUsageAt = .distantPast
+            lastGrokUsageAt = .distantPast
             claudeUsageGeneration = UUID()
             lastUpdateCheck = .distantPast
         }
@@ -152,6 +157,8 @@ final class BoardStore: ObservableObject {
         let ccProjects = (try? fm.contentsOfDirectory(
             atPath: home.appendingPathComponent(".claude/projects").path))?.isEmpty == false
         claudeAvailable = exists(".agent-status-board/cc-token.json") || ccProjects
+        // Grok: signed in to the grok CLI / Grok Build.
+        grokAvailable = exists(".grok/auth.json")
     }
 
     /// Usage changes slowly; reparse the latest rollout at most every ~25s, off
@@ -209,6 +216,15 @@ final class BoardStore: ObservableObject {
                         if error.invalidatesPreviousUsage { self.claudeUsage = nil }
                     }
                 }
+            }
+        }
+        // Grok: a passive read of two local files (Grok Bot's cache, the grok
+        // CLI log) — never starts a grok process, so once a minute is plenty.
+        if grokAvailable, now.timeIntervalSince(lastGrokUsageAt) > 60 {
+            lastGrokUsageAt = now
+            Task.detached(priority: .utility) { [weak self] in
+                let usage = UsageCollector.grokUsage()
+                await MainActor.run { self?.grokUsage = usage }
             }
         }
         // Check the source repo for a newer version hourly.

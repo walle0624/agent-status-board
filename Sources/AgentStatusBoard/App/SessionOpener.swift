@@ -19,6 +19,10 @@ enum SessionOpener {
             // The Claude desktop app has no public per-session deep link; bring
             // it to the front.
             foreground("com.anthropic.claudefordesktop")
+        case .grok:
+            // Grok Build (the coding app, not the Grok Bot chat app): no
+            // per-session deep link, just bring it forward. Not installed → no-op.
+            foreground("com.todesktop.230313mzl4w4u92")
         default:
             break
         }

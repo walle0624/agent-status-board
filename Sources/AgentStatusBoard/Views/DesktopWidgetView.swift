@@ -131,7 +131,7 @@ struct DesktopWidgetView: View {
             if attention.isEmpty && running.isEmpty && recentDone.isEmpty {
                 calmState                              // truly idle
             }
-            if store.claudeAvailable || store.codexUsage != nil {
+            if store.claudeAvailable || store.codexUsage != nil || store.grokUsage != nil {
                 usageBlock                             // 仅显示本机装了的工具的用量
             }
         }
@@ -382,11 +382,18 @@ struct DesktopWidgetView: View {
 
         // Only needs-you rows carry the menu; attaching it unconditionally would
         // give running / finished rows an empty context menu.
-        if Self.attentionStatuses.contains(task.status) {
+        if Self.offersDismiss(task) {
             row.contextMenu { dismissMenuItem(task) }
         } else {
             row
         }
+    }
+
+    /// Whether a row offers 「忽略，标为完成」: red rows only, and never Grok —
+    /// its red is a fact read from Grok's own log (not an LLM guess), and its
+    /// evidence is Grok's own meta.json, which the board must never write.
+    static func offersDismiss(_ task: AgentTask) -> Bool {
+        attentionStatuses.contains(task.status) && task.source != .grok
     }
 
     /// 「忽略，标为完成」— writes `done` into the session's own state file and
@@ -586,6 +593,9 @@ struct DesktopWidgetView: View {
             if let u = store.codexUsage {
                 usageProvider("Codex", u)
             }
+            if let g = store.grokUsage {
+                grokUsageProvider(g)
+            }
         }
     }
 
@@ -601,22 +611,43 @@ struct DesktopWidgetView: View {
         // The reading is a point-in-time snapshot: CC re-pings every few minutes,
         // but Codex only updates when it makes a request, so an idle Codex goes
         // stale. Mark it so the number isn't read as live.
-        let stale = u.snapshotAt.timeIntervalSince(snapshot.refreshedAt) < -360
+        return usageGroup(name, plan: u.plan, peak: peak, snapshotAt: u.snapshotAt, staleAfter: 360) {
+            if let w = u.short { usageRow(usageLabel(w), w) }
+            if let w = u.long { usageRow(usageLabel(w), w) }
+        }
+    }
+
+    /// Grok has only a weekly window. Its reading comes from local files that
+    /// change only while Grok Bot runs or a grok CLI starts, so it is flagged
+    /// old after 2 hours rather than 6 minutes. Reset unknown (a new period
+    /// began after the reading) → the row carries no countdown.
+    private func grokUsageProvider(_ g: GrokUsage) -> some View {
+        usageGroup("Grok", plan: g.plan, peak: g.usedPercent, snapshotAt: g.readAt, staleAfter: 7200) {
+            usageRow("本周", usedPercent: g.usedPercent, resetsAt: g.resetsAt)
+        }
+    }
+
+    /// One provider in 余量: the header (load dot, name, · plan, · N 前快照 when
+    /// the reading is older than `staleAfter`) over its usage rows, dimmed when
+    /// stale. Shared so Codex / CC / Grok can't drift apart.
+    private func usageGroup<Rows: View>(_ name: String, plan: String?, peak: Double, snapshotAt: Date,
+                                        staleAfter: TimeInterval,
+                                        @ViewBuilder rows: () -> Rows) -> some View {
+        let stale = snapshotAt.timeIntervalSince(snapshot.refreshedAt) < -staleAfter
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 LEDDot(color: Glass.load(peak), flashing: false, size: 9)
                 Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Glass.textPrimary)
-                if let p = u.plan, !p.isEmpty {
+                if let p = plan, !p.isEmpty {
                     Text("· \(p)").font(.system(size: 11)).foregroundStyle(Glass.textTertiary)
                 }
                 if stale {
-                    Text("· \(timeAgo(u.snapshotAt))快照")
+                    Text("· \(timeAgo(snapshotAt))快照")
                         .font(.system(size: 10)).foregroundStyle(Glass.amber.opacity(0.75))
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
-                if let w = u.short { usageRow(usageLabel(w), w) }
-                if let w = u.long { usageRow(usageLabel(w), w) }
+                rows()
             }
             .opacity(stale ? 0.55 : 1)   // dim a stale snapshot
         }
@@ -632,7 +663,11 @@ struct DesktopWidgetView: View {
     }
 
     private func usageRow(_ label: String, _ w: UsageWindow) -> some View {
-        let remaining = max(0, 100 - w.usedPercent)        // 像电量：还剩多少
+        usageRow(label, usedPercent: w.usedPercent, resetsAt: w.resetsAt)
+    }
+
+    private func usageRow(_ label: String, usedPercent: Double, resetsAt: Date?) -> some View {
+        let remaining = max(0, 100 - usedPercent)          // 像电量：还剩多少
         return HStack(spacing: 12) {
             Text(label).font(.system(size: 11)).foregroundStyle(Glass.textSecondary)
                 .frame(width: 40, alignment: .leading)
@@ -641,8 +676,10 @@ struct DesktopWidgetView: View {
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Glass.textPrimary)
                 .frame(width: 46, alignment: .trailing)
-            Text(resetText(w.resetsAt))
-                .font(.system(size: 10)).foregroundStyle(Glass.textTertiary).fixedSize()
+            if let resetsAt {
+                Text(resetText(resetsAt))
+                    .font(.system(size: 10)).foregroundStyle(Glass.textTertiary).fixedSize()
+            }
         }
     }
 

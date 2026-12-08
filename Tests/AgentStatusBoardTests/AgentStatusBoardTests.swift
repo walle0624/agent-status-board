@@ -220,7 +220,7 @@ private func sessionNames(_ map: [String: String]) throws -> SessionNames {
     try before.write(to: file, atomically: true, encoding: .utf8)
 
     let now = Date(timeIntervalSince1970: 1_787_000_000)
-    #expect(SessionDismiss.dismiss(recordPath: file.path, now: now))
+    #expect(SessionDismiss.dismiss(recordPath: file.path, now: now, sessionsDir: dir))
 
     let after = try #require(
         try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
@@ -252,14 +252,14 @@ private func sessionNames(_ map: [String: String]) throws -> SessionNames {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    #expect(!SessionDismiss.dismiss(recordPath: ""))                          // no evidence path
-    #expect(!SessionDismiss.dismiss(recordPath: dir.appendingPathComponent("nope.json").path))
-    #expect(!SessionDismiss.dismiss(recordPath: dir.path))                    // a directory
+    #expect(!SessionDismiss.dismiss(recordPath: "", sessionsDir: dir))         // no evidence path
+    #expect(!SessionDismiss.dismiss(recordPath: dir.appendingPathComponent("nope.json").path, sessionsDir: dir))
+    #expect(!SessionDismiss.dismiss(recordPath: dir.path, sessionsDir: dir))   // a directory
 
     // Unparseable content is left exactly as it was rather than clobbered.
     let junk = dir.appendingPathComponent("junk.json")
     try "not json at all".write(to: junk, atomically: true, encoding: .utf8)
-    #expect(!SessionDismiss.dismiss(recordPath: junk.path))
+    #expect(!SessionDismiss.dismiss(recordPath: junk.path, sessionsDir: dir))
     #expect(try String(contentsOf: junk, encoding: .utf8) == "not json at all")
     // …and no temp file is left behind next to it.
     #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 1)

@@ -4,9 +4,10 @@ import QuartzCore
 import SwiftUI
 
 /// Custom NSStatusItem that renders one glossy liquid "battery" ball per
-/// installed tool (Codex / Claude Code) and animates the water-wave every frame.
-/// Each ball's fill = that tool's 5-hour usage; the number inside = its active
-/// task count, colored by the highest-priority status. SwiftUI's MenuBarExtra
+/// installed tool (Codex / Claude Code / Grok) and animates the water-wave every
+/// frame. Each ball's fill = that tool's 5-hour usage (Grok: weekly — it has no
+/// 5-hour window); the number inside = its active task count, colored by the
+/// highest-priority status. SwiftUI's MenuBarExtra
 /// label is a static snapshot and can't animate, so we draw the icon ourselves.
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
@@ -94,10 +95,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func balls() -> [Ball] {
         var out: [Ball] = []
-        func add(_ source: AgentSource, _ usage: ProviderUsage?, _ available: Bool) {
+        func add(_ source: AgentSource, used usedPercent: Double?, _ available: Bool) {
             guard available else { return }
-            let used = max(0, min(100, usage?.short?.usedPercent ?? 0))
-            let remaining = 100 - used                                    // 5h 余量（剩余，像电量）
+            let used = max(0, min(100, usedPercent ?? 0))
+            let remaining = 100 - used                                    // 余量（剩余，像电量）
             let (count, priority) = store.snapshot.toolSummary(for: source)
             // Water level = remaining (drains as used); color green (full) →
             // amber → red (almost out) keys off how much has been used.
@@ -105,8 +106,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                             reading: Int(remaining.rounded()),
                             count: count, countColor: statusColor(priority)))
         }
-        add(.codex, store.codexUsage, store.codexAvailable)
-        add(.claudeCode, store.claudeUsage, store.claudeAvailable)
+        // Fixed left-to-right order is what tells the balls apart.
+        add(.codex, used: store.codexUsage?.short?.usedPercent, store.codexAvailable)
+        add(.claudeCode, used: store.claudeUsage?.short?.usedPercent, store.claudeAvailable)
+        // Grok has no 5-hour window: its ball carries the WEEKLY remaining.
+        add(.grok, used: store.grokUsage?.usedPercent, store.grokAvailable)
         // No tool installed: one neutral ball carrying the aggregate live count.
         if out.isEmpty {
             out.append(Ball(fill: 0, body: neutral, reading: -1,

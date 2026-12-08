@@ -4,7 +4,7 @@ macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) 
 需处理 / 已完成）和 5h/周用量**余额**。原生 Swift（SwiftUI + AppKit），Swift Package
 Manager，LSUIElement（无 Dock 图标）。以**源码**分发，各自本机编译 + 通过 GitHub 自更新。
 
-当前发布版本：**v1.34**（每版"为什么"见 `CHANGELOG.md`）。
+当前发布版本：**v1.35**（每版"为什么"见 `CHANGELOG.md`）。
 
 > **维护须知**：这份文件是本项目的"活文档"，会话进入此文件夹会自动加载它。凡是改动了
 > 编译 / 发版流程、关键约定或踩坑经验（包括上面的版本号），都要顺手同步更新这份 `CLAUDE.md`，
@@ -27,12 +27,15 @@ Hook 脚本写状态、Swift App 读状态。
   `codex-notify.sh`，写 `~/.agent-status-board/sessions/<source>-<id>.json` + 追加
   `activity.jsonl`；`classify.py`（Stop 时后台跑）用 LLM 判"是否需要你输入"+一句话摘要。
 - **`Sources/AgentStatusBoard/Services/SessionEventCollector.swift`** —— 核心。读状态文件 +
-  实时 transcript，决定每个会话的状态 / 标题 / 过滤。
+  实时 transcript，决定每个会话的状态 / 标题 / 过滤。另有 `grokDesktopTasks`：Grok Build
+  桌面端不触发 hook，只读 `~/.grok/agent-host-daemon/` 的 meta.json + 子代理目录 + `daemon.log`
+  （日志解析在 `Services/GrokDaemonLog.swift`，见坑 11）。
 - `Services/SessionNames.swift` —— 显示名覆盖，读 `~/.agent-status-board/names.json`。
 - `Services/UsageCollector.swift` —— Codex 用量（实时 `chatgpt.com/backend-api/wham/usage`）
-  + CC 用量（Anthropic 限流响应头）。
+  + CC 用量（Anthropic 限流响应头）+ Grok 周额度（`grokUsage`，只读本地文件、不起进程，见坑 11）。
 - `Stores/BoardStore.swift` —— `@Published` 状态、刷新循环、用量抓取节奏。
-- `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。
+- `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。每个已装工具一颗，
+  靠固定顺序 Codex → CC → Grok 区分；Codex/CC 球是 5h 余量，Grok 只有周额度、球是周余量。
 - `Views/DesktopWidgetView.swift` —— 桌面悬浮窗。
 - `Views/StatusViews.swift` —— 状态视觉件（玻璃 LED 等）。
 
@@ -100,6 +103,44 @@ Hook 脚本写状态、Swift App 读状态。
     调试/日志/验证也经稳定安装入口，不再 `open -n dist/...`。修改构建/安装后运行
     `python3 script/tests/test_app_install.py`；Swift 的 launchd smoke 用本地无害 fixture：
     `ASB_LAUNCHD_SMOKE_TEST=1 swift test --filter updateJobActuallyRunsOutsideTheApplicationJob`。
+11. **Grok Build：桌面端读文件、不走 hook；命令行 Grok 的 hook 一律跳过**（单测 `GrokTests.swift`）。
+    - 桌面端会话不触发 hook，`grokDesktopTasks` 只读 `~/.grok/agent-host-daemon/`（根目录可注入 `grokDaemonDir`）：
+      `sessions/<id>/meta.json` 一个会话一行（`isArchived` 跳过、坏文件跳过不抛错）。标题：names.json 会话-ID 置顶 →
+      meta.title → 文件夹名（不认路径置顶，Grok 自带真实短标题）。点击行只激活 Grok Build（无深链）。
+    - **子代理隐藏**（与 v1.26 隐藏 CC 子 agent 同一裁决）：`projects/*/agent-transcripts/<父>/subagents/<子>.jsonl`
+      建子→父映射；子会话不单独成行，它的轮次并进顶层父会话那一行判状态。目录读不到 → 什么都不隐藏（fail-open）。
+    - **状态看 `daemon.log`**（`GrokDaemonLog.swift`；只解析尾部 1 MB，按大小+mtime 缓存，没变不重解析）。逐字子串：
+      轮次开始 `turn-routing: Selected Agent Host turn runtime {…"conversationId","generationUUID"…}`；轮次结束
+      `Turn terminal blob reads {…"sessionId","turnId"…}`；步骤 `RunInference invocation=<轮次UUID>-<n>-<后缀>`；工具
+      `nal.tool_call.start / success / failure meta={… harnessToolName: "…", toolCallId: "…"}`（JS 风格，id 里有字面
+      `\n`，按引号间原文比）；Shell 闸 `Shell stream: approval gate reached / allowed command {…"toolCallId":…}`；
+      分类器 `smart_mode.classifier_call meta={… toolId: "…", decision: "allow"}`（不是 `.started` / `_rpc`）。
+      无时间戳的行沿用上一条带时间戳行的时间；工具调用归到它之前最近一条步骤行的轮次。日志跨 daemon 重启累积：
+      `agent-host-daemon entered at <n>ms` = daemon 进程启动，此前未结束的轮次（结束时间取沿用的时间戳，没有就不给）
+      和调用一律视为结束、步骤指针清空；开始超 12 小时仍未结束的轮次照旧当残留忽略（第二道保险）。判定（顶层会话连同子代理）：
+      有待批准 → **红「等待批准」**；否则有打开的轮次（有开始无结束）→ 正在执行；否则
+      完成，时间 = max(`updatedAtMs`, 最近一次轮次结束)。待批准只看打开轮次里未结束的调用：Shell 到闸未放行 ≥3 秒
+      （放行了还没完 = 长命令在跑）；`Task` 永不算（子代理在干活）；其它工具 ≥30 秒未结束且没有分类器 allow（搜索 /
+      抓网页的批准框不写日志，只能靠超时）。日志里没有该会话的轮次、或日志不存在 / 读不了 → 退回 `updatedAtMs`
+      距今 <60s 正在执行、否则完成。**绝不用 `session.sqlite` / `-wal` 的修改时间**：App 启动、数据库整理会碰，
+      所有会话会假装"正在执行"、时间列变"刚刚"。
+    - **Grok 行没有「忽略，标为完成」右键菜单**（`DesktopWidgetView.offersDismiss`）：Grok 的红是日志里的事实、不是
+      LLM 猜的，且 evidence 是 Grok 自己的 meta.json，绝不能写。`SessionDismiss` 另有一道闸：只改
+      `~/.agent-status-board/sessions/` 里的记录，别处路径一律返回 false。
+    - 命令行 / 无头 `grok` 继承 `~/.claude/settings.json` 的 hooks，会调到 `cc-hook.sh`（以前被误记成
+      `claudeCode-<id>`）。`cc-hook.sh` 开头见 `GROK_HOOK_EVENT` 非空：先读空 stdin（不读会让调用方大
+      payload 时 SIGPIPE）再 `exit 0`，不写记录、不跑 classify。别去改 `~/.grok/` 的配置来"修"它。
+    - 额度纯读文件、**绝不起 grok 进程**，`~/.grok/auth.json` 存在才读，每 60 秒一次。两个来源：
+      ① Grok Bot 缓存 `~/Library/Application Support/Grok Bot/sand-client-persistence/`，文件名是键名的
+      小写无填充 base32（可带 `.blob`），取解码后以 `.weekly-usage.cache` 结尾的：`value.reading.usage.
+      percentUsed`（精确 0–100）、`nextResetMs`、`unifiedPlanName`，读数时间 `value.reading.readAtMs`；
+      ② `~/.grok/logs/unified.jsonl` 从尾部倒读最后一条 `billing: fetched credits config`：`ts`、
+      `ctx.config.creditUsagePercent`（向上取整的整数，**用量为 0 时字段缺失 = 已用 0%，不是解析失败**）、
+      `ctx.config.currentPeriod.end`、`ctx.subscriptionTier`。两边都有取读数时间更新的（同刻取 Grok Bot）；
+      **例外**：日志更新、同一周期（重置时间差 <1 小时）且 `ceil(Bot 已用) == 日志已用`（日志缺字段=0 时要求
+      Bot 也是 0）→ 日志只是把 Bot 的数向上取整，仍用 **Bot 的精确值**，读数时间取日志的。套餐名固定：日志的
+      `subscriptionTier`（完整名）优先，没有才用 Bot 的 `unifiedPlanName`，不随已用值的来源切换。
+      重置时间已过 = 新周期（已用 0、重置时间空）。读数超 2 小时，余量区标"N 小时前快照"并变暗。
 
 ## 发版 / 分发
 - `VERSION` 文件是**版本单一来源**。App 每小时比对远端 `raw.githubusercontent.com/.../VERSION`

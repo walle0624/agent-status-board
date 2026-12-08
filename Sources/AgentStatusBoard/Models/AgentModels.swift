@@ -3,6 +3,9 @@ import Foundation
 enum AgentSource: String, Codable, CaseIterable, Identifiable, Sendable {
     case codex
     case claudeCode
+    /// Grok Build desktop sessions — read straight from Grok's own session
+    /// files (SessionEventCollector), never from hook records.
+    case grok
     case automation
     case process
 
@@ -14,6 +17,8 @@ enum AgentSource: String, Codable, CaseIterable, Identifiable, Sendable {
             "Codex"
         case .claudeCode:
             "CC"
+        case .grok:
+            "Grok"
         case .automation:
             "Automation"
         case .process:
