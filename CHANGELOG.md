@@ -6,6 +6,15 @@ Agent Status Board —— macOS 桌面悬浮组件 + 菜单栏指示灯，实时
 
 ---
 
+## v1.36
+- **新增 Google Antigravity 纳管**：看板显示桌面端会话，子代理的状态并入顶层会话。点击行唤起 Antigravity。
+  直接读取桌面数据，无需安装 hook，CLI 和 IDE 会话继续留在各自入口。
+  - 菜单栏新增第四颗水球，排在 Codex、CC、Grok 之后，优先显示 Gemini 5 小时余量，缺数据时显示 Gemini 周余量。
+  - 余量区新增 Antigravity 一组，分别显示 Gemini 和 Claude/GPT 的 5 小时与周余量和重置时间。
+    每 5 分钟通过 `agy usage` 更新，查询失败保留上次读数，读数超过 2 小时会标注并变暗。
+- **会话状态来自桌面端本地数据库**：结合语言服务进程与会话活动，区分正在执行和完成。
+  运行中的会话有 WAITING 步骤时标红「等待批准」，此对应关系待桌面端实测。Antigravity 行无「忽略，标为完成」右键菜单。
+
 ## v1.35
 - **新增 Grok Build 纳管**：看板同时显示 Grok Build 桌面端的会话进度和周额度，行尾标"· Grok"，
   点击行唤起 Grok Build。

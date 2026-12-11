@@ -191,7 +191,8 @@ private func grokTasks(_ root: URL, now: Date, names: SessionNames = noNames) ->
     try writeMeta(root.appendingPathComponent("sessions"), id,
                   meta(id, title: "Live one", updated: now.addingTimeInterval(-5)))
     let collector = SessionEventCollector(dir: root.appendingPathComponent("no-hook-records"),
-                                          grokDaemonDir: root)
+                                          grokDaemonDir: root,
+                                          antigravityDir: root.appendingPathComponent("no-antigravity"))
     let tasks = await collector.collect(now: now)
     #expect(tasks.map(\.id) == ["grok-\(id)"])
     #expect(tasks.first?.status == .running)

@@ -16,11 +16,13 @@ final class BoardStore: ObservableObject {
     @Published private(set) var claudeUsageError: String?
     /// Grok weekly usage, read passively from local files (never a grok process).
     @Published private(set) var grokUsage: GrokUsage?
+    @Published private(set) var antigravityUsage: AntigravityUsage?
     /// Whether each tool is present locally — a tool the user doesn't have gets
     /// no usage row at all.
     @Published private(set) var codexAvailable = false
     @Published private(set) var claudeAvailable = false
     @Published private(set) var grokAvailable = false
+    @Published private(set) var antigravityAvailable = false
     /// Newer version available from the source GitHub repo, if any (drives the
     /// in-app "click to update" banner).
     @Published private(set) var availableUpdate: String?
@@ -31,11 +33,14 @@ final class BoardStore: ObservableObject {
     private let collectors: [any TaskCollecting]
     private let activityLog = ActivityLog()
     private let usageCollector = UsageCollector()
+    private let antigravityUsageReader: AntigravityUsageReader
     private let updateChecker: UpdateChecker
     private var updateAttempt: UpdateAttempt?
     private var lastUsageAt: Date = .distantPast
     private var lastClaudeUsageAt: Date = .distantPast
     private var lastGrokUsageAt: Date = .distantPast
+    private var lastAntigravityUsageAt: Date = .distantPast
+    private var antigravityUsageInFlight = false
     private var lastClaudeTokenRevision: Date?
     private var claudeUsageGeneration = UUID()
     private var lastUpdateCheck: Date = .distantPast
@@ -68,9 +73,11 @@ final class BoardStore: ObservableObject {
 
     init(collectors: [any TaskCollecting] = [
         SessionEventCollector()
-    ], updateChecker: UpdateChecker = UpdateChecker()) {
+    ], updateChecker: UpdateChecker = UpdateChecker(),
+       antigravityUsageReader: AntigravityUsageReader = AntigravityUsageReader()) {
         self.collectors = collectors
         self.updateChecker = updateChecker
+        self.antigravityUsageReader = antigravityUsageReader
         self.updateAttempt = updateChecker.currentAttempt()
         refreshUpdateProgress()
     }
@@ -123,6 +130,9 @@ final class BoardStore: ObservableObject {
         isRefreshing = false
         updateAvailability()
         refreshUsageIfDue(now: now)
+        if antigravityAvailable {
+            Task { await refreshAntigravityUsageIfDue(now: Date(), force: forceUsage) }
+        }
     }
 
     private func refreshUpdateProgress() {
@@ -159,6 +169,18 @@ final class BoardStore: ObservableObject {
         claudeAvailable = exists(".agent-status-board/cc-token.json") || ccProjects
         // Grok: signed in to the grok CLI / Grok Build.
         grokAvailable = exists(".grok/auth.json")
+        antigravityAvailable = AntigravitySessions.isAvailable()
+    }
+
+    func refreshAntigravityUsageIfDue(now: Date, force: Bool = false) async {
+        let interval: TimeInterval = force ? 60 : 300
+        guard !antigravityUsageInFlight, now.timeIntervalSince(lastAntigravityUsageAt) >= interval else { return }
+        lastAntigravityUsageAt = now
+        antigravityUsageInFlight = true
+        defer { antigravityUsageInFlight = false }
+        let reader = antigravityUsageReader
+        let usage = await Task.detached(priority: .utility) { reader.read(now: now) }.value
+        if let usage { antigravityUsage = usage }
     }
 
     /// Usage changes slowly; reparse the latest rollout at most every ~25s, off

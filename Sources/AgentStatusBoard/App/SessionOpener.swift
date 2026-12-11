@@ -23,6 +23,8 @@ enum SessionOpener {
             // Grok Build (the coding app, not the Grok Bot chat app): no
             // per-session deep link, just bring it forward. Not installed → no-op.
             foreground("com.todesktop.230313mzl4w4u92")
+        case .antigravity:
+            foreground("com.google.antigravity")
         default:
             break
         }

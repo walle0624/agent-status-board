@@ -1,10 +1,10 @@
 # AgentStatusBoard — 项目须知（给 Claude Code / Codex 会话）
 
-macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) 的会话状态（进行中 /
+macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) / Grok Build / Antigravity 的会话状态（进行中 /
 需处理 / 已完成）和 5h/周用量**余额**。原生 Swift（SwiftUI + AppKit），Swift Package
 Manager，LSUIElement（无 Dock 图标）。以**源码**分发，各自本机编译 + 通过 GitHub 自更新。
 
-当前发布版本：**v1.35**（每版"为什么"见 `CHANGELOG.md`）。
+当前发布版本：**v1.36**（每版"为什么"见 `CHANGELOG.md`）。
 
 > **维护须知**：这份文件是本项目的"活文档"，会话进入此文件夹会自动加载它。凡是改动了
 > 编译 / 发版流程、关键约定或踩坑经验（包括上面的版本号），都要顺手同步更新这份 `CLAUDE.md`，
@@ -30,12 +30,15 @@ Hook 脚本写状态、Swift App 读状态。
   实时 transcript，决定每个会话的状态 / 标题 / 过滤。另有 `grokDesktopTasks`：Grok Build
   桌面端不触发 hook，只读 `~/.grok/agent-host-daemon/` 的 meta.json + 子代理目录 + `daemon.log`
   （日志解析在 `Services/GrokDaemonLog.swift`，见坑 11）。
+  Antigravity 桌面端也直接读本地文件，由 `Services/AntigravitySessions.swift` 读取 SQLite 副本和会话注释（见坑 12）。
 - `Services/SessionNames.swift` —— 显示名覆盖，读 `~/.agent-status-board/names.json`。
 - `Services/UsageCollector.swift` —— Codex 用量（实时 `chatgpt.com/backend-api/wham/usage`）
   + CC 用量（Anthropic 限流响应头）+ Grok 周额度（`grokUsage`，只读本地文件、不起进程，见坑 11）。
+- `Services/AntigravityUsage.swift` —— 调用 `agy usage` 获取 Gemini 和 Claude/GPT 的 5 小时与周余量（见坑 12）。
 - `Stores/BoardStore.swift` —— `@Published` 状态、刷新循环、用量抓取节奏。
 - `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。每个已装工具一颗，
-  靠固定顺序 Codex → CC → Grok 区分；Codex/CC 球是 5h 余量，Grok 只有周额度、球是周余量。
+  靠固定顺序 Codex → CC → Grok → Antigravity 区分。Codex/CC 球是 5h 余量，Grok 球是周余量，
+  Antigravity 球是 Gemini 5h 余量，缺 5h 数据时用 Gemini 周余量。
 - `Views/DesktopWidgetView.swift` —— 桌面悬浮窗。
 - `Views/StatusViews.swift` —— 状态视觉件（玻璃 LED 等）。
 
@@ -141,6 +144,35 @@ Hook 脚本写状态、Swift App 读状态。
       Bot 也是 0）→ 日志只是把 Bot 的数向上取整，仍用 **Bot 的精确值**，读数时间取日志的。套餐名固定：日志的
       `subscriptionTier`（完整名）优先，没有才用 Bot 的 `unifiedPlanName`，不随已用值的来源切换。
       重置时间已过 = 新周期（已用 0、重置时间空）。读数超 2 小时，余量区标"N 小时前快照"并变暗。
+12. **Antigravity：桌面端读文件、不装 hook**（单测 `AntigravityTests.swift`）。
+    - 已装判定为 `~/.gemini/antigravity/` 或 `/Applications/Antigravity.app` 存在。会话只读可注入的桌面根目录。
+      `~/.gemini/antigravity-cli/` 和 `~/.gemini/antigravity-ide/` 属于不同入口，读它们会把后台派发的任务带上看板。
+      点击行激活 `com.google.antigravity`，无会话深链。行内无「忽略，标为完成」菜单。
+    - `conversation_summaries.db` 的 `conversation_summaries` 提供会话 ID、标题、状态、`not_fully_idle`、
+      `parent_conversation_id`、`nesting_depth`、`last_modified_time`、`last_user_input_time` 和 `workspace_uris`。
+      实测每轮开始写 `RUNNING` 和 `not_fully_idle=1`，结束写 `IDLE`，中间不更新。子代理沿父 ID 并入顶层；
+      缺父记录的子树以最上层可见会话为根，父链成环则保留各行。
+      完成的行和其它来源一样走「最近完成」的自适应规则（不常驻、不单独滚动列表）。
+    - `daemon/hub_*.json` 只解码正整数 `pid`。任一进程通过 `kill(pid, 0)` 检查（包括 `EPERM`）才判运行；
+      否则所有会话完成。运行信号为 `RUNNING` / `BUSY` / `CANCELING` 或 `not_fully_idle=1`。
+      空状态、`UNSPECIFIED` 或未知状态退回 `last_modified_time` 距今不足 60 秒的判定。
+      候选运行会话的 `conversations/<id>.db` 或 `-wal` 须在 6 小时内有修改，两者均不存在时跳过此检查。
+    - 只查询在跑会话的 `steps`。步骤状态会在运行期间实时写入（实测 8 为 GENERATING，3 为 DONE）。
+      家族中任一运行会话出现 9（WAITING）即标红「等待批准」，否则有运行会话则为正在执行，其余为完成。
+      **步骤 9 表示等待用户批准是推断，发版后待桌面端实测。**
+    - 运行和红行的时间取家族内库及 WAL 修改时间、`last_modified_time`、`last_user_input_time` 的最大值。
+      完成取家族内 `last_modified_time` 最大值，无有效值时取库及 WAL 的修改时间。忽略 `0001-01-01` 零值。
+      标题顺序为 names.json 会话 ID 置顶 → `annotations/<id>.pbtxt` 的 `title`（UTF-8，处理引号和反斜杠转义）
+      → summary 标题 → `workspace_uris` JSON 数组首个 `file:///` URI 的文件夹名 → Antigravity。
+    - SQLite 用 WAL 模式。原库缺 `-shm` 时只读打开也可能失败，不在原库路径打开 SQLite 或持锁。
+      把 `.db` 和现有的 `-wal` 拷到看板的私有临时目录，以**读写**方式打开副本查询（只跑 SELECT），查完清理。
+      **别改回只读打开**：库在静止时是 WAL 模式且没有 `-wal` / `-shm`，系统 SQLite 只读打开这种文件会
+      `SQLITE_CANTOPEN`——v1.36 初稿就因此在真机数据上一行都读不出来，单测夹具（非 WAL 库）没测到。缓存按两个源文件的大小和 mtime；
+      拷贝期间检测到变化、拷贝失败或查询报错均沿用上次成功结果。
+    - 额度只运行可执行的 `~/.local/bin/agy usage`。首次启动查询、之后每 5 分钟一次；手动刷新距上次至少 60 秒。
+      后台最多一个命令在跑，cwd 是家目录，设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，stdin / stderr 接空设备，
+      30 秒超时终止。只解析已知的四列 TSV 行（模型、周期、剩余百分比、可空重置时间），原始输出不入日志。
+      Gemini 与 Claude/GPT 分别显示 5 小时和周余量。失败沿用上次成功读数，超 2 小时标快照并变暗。
 
 ## 发版 / 分发
 - `VERSION` 文件是**版本单一来源**。App 每小时比对远端 `raw.githubusercontent.com/.../VERSION`

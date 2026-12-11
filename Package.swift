@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "AgentStatusBoard",
-            path: "Sources/AgentStatusBoard"
+            path: "Sources/AgentStatusBoard",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .testTarget(
             name: "AgentStatusBoardTests",

@@ -131,7 +131,7 @@ struct DesktopWidgetView: View {
             if attention.isEmpty && running.isEmpty && recentDone.isEmpty {
                 calmState                              // truly idle
             }
-            if store.claudeAvailable || store.codexUsage != nil || store.grokUsage != nil {
+            if store.claudeAvailable || store.codexUsage != nil || store.grokUsage != nil || store.antigravityAvailable {
                 usageBlock                             // 仅显示本机装了的工具的用量
             }
         }
@@ -389,11 +389,10 @@ struct DesktopWidgetView: View {
         }
     }
 
-    /// Whether a row offers 「忽略，标为完成」: red rows only, and never Grok —
-    /// its red is a fact read from Grok's own log (not an LLM guess), and its
-    /// evidence is Grok's own meta.json, which the board must never write.
+    /// Only red hook-backed rows can be dismissed. The desktop-only providers
+    /// carry evidence from their own read-only session files.
     static func offersDismiss(_ task: AgentTask) -> Bool {
-        attentionStatuses.contains(task.status) && task.source != .grok
+        attentionStatuses.contains(task.status) && task.source != .grok && task.source != .antigravity
     }
 
     /// 「忽略，标为完成」— writes `done` into the session's own state file and
@@ -425,7 +424,9 @@ struct DesktopWidgetView: View {
         let now = snapshot.refreshedAt
         let secs = now.timeIntervalSince(task.lastActivityAt)
         let stalled = (task.status == .running || task.status == .thinking) && secs > 300
-        let text = Self.relativeAge(task.lastActivityAt, now: now)
+        let text = task.source == .antigravity && task.lastActivityAt == .distantPast
+            ? "—"
+            : Self.relativeAge(task.lastActivityAt, now: now)
         Text(stalled ? "⏸ " + text : text)
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(stalled ? Glass.amber : Glass.textSecondary)
@@ -596,6 +597,14 @@ struct DesktopWidgetView: View {
             if let g = store.grokUsage {
                 grokUsageProvider(g)
             }
+            if store.antigravityAvailable {
+                if let usage = store.antigravityUsage {
+                    antigravityUsageProvider(usage)
+                } else {
+                    Text("Antigravity · 暂无用量数据")
+                        .font(.system(size: 10)).foregroundStyle(Glass.textTertiary)
+                }
+            }
         }
     }
 
@@ -624,6 +633,23 @@ struct DesktopWidgetView: View {
     private func grokUsageProvider(_ g: GrokUsage) -> some View {
         usageGroup("Grok", plan: g.plan, peak: g.usedPercent, snapshotAt: g.readAt, staleAfter: 7200) {
             usageRow("本周", usedPercent: g.usedPercent, resetsAt: g.resetsAt)
+        }
+    }
+
+    private func antigravityUsageProvider(_ usage: AntigravityUsage) -> some View {
+        let peak = max(usage.gemini.peakUsedPercent, usage.claudeGPT.peakUsedPercent)
+        return usageGroup("Antigravity", plan: nil, peak: peak, snapshotAt: usage.readAt, staleAfter: 7200) {
+            antigravityUsageRows("Gemini", usage.gemini)
+            antigravityUsageRows("Claude/GPT", usage.claudeGPT)
+        }
+    }
+
+    @ViewBuilder
+    private func antigravityUsageRows(_ name: String, _ usage: AntigravityUsage.ModelUsage) -> some View {
+        if usage.fiveHour != nil || usage.weekly != nil {
+            Text(name).font(.system(size: 11)).foregroundStyle(Glass.textSecondary)
+            if let w = usage.fiveHour { usageRow("5 小时", usedPercent: w.usedPercent, resetsAt: w.resetsAt) }
+            if let w = usage.weekly { usageRow("本周", usedPercent: w.usedPercent, resetsAt: w.resetsAt) }
         }
     }
 

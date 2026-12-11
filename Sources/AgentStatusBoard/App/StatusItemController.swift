@@ -4,9 +4,9 @@ import QuartzCore
 import SwiftUI
 
 /// Custom NSStatusItem that renders one glossy liquid "battery" ball per
-/// installed tool (Codex / Claude Code / Grok) and animates the water-wave every
-/// frame. Each ball's fill = that tool's 5-hour usage (Grok: weekly — it has no
-/// 5-hour window); the number inside = its active task count, colored by the
+/// installed tool (Codex / Claude Code / Grok / Antigravity) and animates the
+/// water-wave every frame. Each ball's fill = that tool's remaining quota
+/// (Grok: weekly; Antigravity: Gemini 5-hour or weekly); the count is colored by the
 /// highest-priority status. SwiftUI's MenuBarExtra
 /// label is a static snapshot and can't animate, so we draw the icon ourselves.
 @MainActor
@@ -111,6 +111,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         add(.claudeCode, used: store.claudeUsage?.short?.usedPercent, store.claudeAvailable)
         // Grok has no 5-hour window: its ball carries the WEEKLY remaining.
         add(.grok, used: store.grokUsage?.usedPercent, store.grokAvailable)
+        add(.antigravity, used: store.antigravityUsage?.ballWindow?.usedPercent, store.antigravityAvailable)
         // No tool installed: one neutral ball carrying the aggregate live count.
         if out.isEmpty {
             out.append(Ball(fill: 0, body: neutral, reading: -1,

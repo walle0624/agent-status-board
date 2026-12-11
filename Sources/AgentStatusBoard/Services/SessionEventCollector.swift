@@ -5,6 +5,7 @@ import Foundation
 /// accurate signal: Claude Code emits running/waitingReview/done via hooks,
 /// Codex emits done via the notify wrapper. Grok Build's desktop app fires no
 /// hooks, so its sessions are read from Grok's own files (`grokDesktopTasks`).
+/// Antigravity desktop is also read directly from its own files.
 struct SessionEventCollector: TaskCollecting {
     let dir: URL
     /// Drop any unfinished entry not refreshed within this window (process likely died without cleanup).
@@ -35,6 +36,7 @@ struct SessionEventCollector: TaskCollecting {
     /// these are read straight from disk — read-only.
     let grokDaemonDir: URL
     private let grokLog = GrokDaemonLogCache()
+    private let antigravitySessions: AntigravitySessions
 
     init(
         dir: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -45,7 +47,8 @@ struct SessionEventCollector: TaskCollecting {
         pendingApprovalAfter: TimeInterval = 90,
         idleAfter: TimeInterval = 60,
         grokDaemonDir: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".grok/agent-host-daemon")
+            .appendingPathComponent(".grok/agent-host-daemon"),
+        antigravityDir: URL = AntigravitySessions.desktopRoot()
     ) {
         self.dir = dir
         self.staleAfter = staleAfter
@@ -54,11 +57,14 @@ struct SessionEventCollector: TaskCollecting {
         self.pendingApprovalAfter = pendingApprovalAfter
         self.idleAfter = idleAfter
         self.grokDaemonDir = grokDaemonDir
+        self.antigravitySessions = AntigravitySessions(root: antigravityDir)
     }
 
     func collect(now: Date) async -> [AgentTask] {
         let names = SessionNames()
-        return eventRecordTasks(now: now, names: names) + grokTasks(now: now, names: names)
+        return eventRecordTasks(now: now, names: names)
+            + grokTasks(now: now, names: names)
+            + (await antigravitySessions.tasks(now: now, names: names))
     }
 
     /// Grok Build desktop rows: sessions from meta.json, subagents folded into
@@ -133,6 +139,9 @@ struct SessionEventCollector: TaskCollecting {
                 // Grok comes only from its own session files (grokDesktopTasks).
                 // No hook writes a grok record (cc-hook.sh skips GROK_HOOK_EVENT);
                 // skipping one here keeps a stray record from doubling a row.
+                continue
+            case .antigravity:
+                // Only the desktop database can contribute Antigravity rows.
                 continue
             default:
                 break
@@ -303,7 +312,7 @@ struct SessionEventCollector: TaskCollecting {
     }
 
     /// A workspace's folder name, or nil for no path / the filesystem root.
-    private static func folderName(_ path: String?) -> String? {
+    static func folderName(_ path: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
         let name = (path as NSString).lastPathComponent
         return (name.isEmpty || name == "/" || name == ".") ? nil : name
@@ -461,7 +470,7 @@ struct SessionEventCollector: TaskCollecting {
                       options: .regularExpression) != nil
     }
 
-    private static func summary(for status: AgentTaskStatus) -> String {
+    static func summary(for status: AgentTaskStatus) -> String {
         switch status {
         case .running: "正在执行中"
         case .thinking: "正在思考（压缩上下文）"
