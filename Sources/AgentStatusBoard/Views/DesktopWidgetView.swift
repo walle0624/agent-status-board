@@ -73,6 +73,7 @@ struct DesktopWidgetView: View {
     /// drop the window chrome (pin/close, drop shadow, outer margin).
     var inPopover: Bool = false
     @State private var appeared = false
+    @State private var antigravityUsageExpanded = false
 
     private var snapshot: AgentSnapshot { store.snapshot }
     /// The statuses that put a row in the red "needs you" block — and the only
@@ -131,8 +132,9 @@ struct DesktopWidgetView: View {
             if attention.isEmpty && running.isEmpty && recentDone.isEmpty {
                 calmState                              // truly idle
             }
-            if store.claudeAvailable || store.codexUsage != nil || store.grokUsage != nil || store.antigravityAvailable {
-                usageBlock                             // 仅显示本机装了的工具的用量
+            if store.claudeShown || store.antigravityShown
+                || (store.codexShown && store.codexUsage != nil) || (store.grokShown && store.grokUsage != nil) {
+                usageBlock
             }
         }
         .padding(16)
@@ -579,7 +581,7 @@ struct DesktopWidgetView: View {
                 legendItem(Glass.amber, "偏低")
                 legendItem(Glass.red, "耗尽")
             }
-            if store.claudeAvailable {
+            if store.claudeShown {
                 if let u = store.claudeUsage {
                     usageProvider("CC", u)
                     if let error = store.claudeUsageError {
@@ -591,13 +593,13 @@ struct DesktopWidgetView: View {
                         .font(.system(size: 10)).foregroundStyle(Glass.textTertiary)
                 }
             }
-            if let u = store.codexUsage {
+            if store.codexShown, let u = store.codexUsage {
                 usageProvider("Codex", u)
             }
-            if let g = store.grokUsage {
+            if store.grokShown, let g = store.grokUsage {
                 grokUsageProvider(g)
             }
-            if store.antigravityAvailable {
+            if store.antigravityShown {
                 if let usage = store.antigravityUsage {
                     antigravityUsageProvider(usage)
                 } else {
@@ -638,7 +640,8 @@ struct DesktopWidgetView: View {
 
     private func antigravityUsageProvider(_ usage: AntigravityUsage) -> some View {
         let peak = max(usage.gemini.peakUsedPercent, usage.claudeGPT.peakUsedPercent)
-        return usageGroup("Antigravity", plan: nil, peak: peak, snapshotAt: usage.readAt, staleAfter: 7200) {
+        return usageGroup("Antigravity", plan: nil, peak: peak, snapshotAt: usage.readAt,
+                          staleAfter: 7200, isExpanded: $antigravityUsageExpanded) {
             antigravityUsageRows("Gemini", usage.gemini)
             antigravityUsageRows("Claude/GPT", usage.claudeGPT)
         }
@@ -657,25 +660,49 @@ struct DesktopWidgetView: View {
     /// the reading is older than `staleAfter`) over its usage rows, dimmed when
     /// stale. Shared so Codex / CC / Grok can't drift apart.
     private func usageGroup<Rows: View>(_ name: String, plan: String?, peak: Double, snapshotAt: Date,
-                                        staleAfter: TimeInterval,
+                                        staleAfter: TimeInterval, isExpanded: Binding<Bool>? = nil,
                                         @ViewBuilder rows: () -> Rows) -> some View {
         let stale = snapshotAt.timeIntervalSince(snapshot.refreshedAt) < -staleAfter
+        let header = HStack(spacing: 8) {
+            LEDDot(color: Glass.load(peak), flashing: false, size: 9)
+            Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Glass.textPrimary)
+            if let p = plan, !p.isEmpty {
+                Text("· \(p)").font(.system(size: 11)).foregroundStyle(Glass.textTertiary)
+            }
+            if stale {
+                Text("· \(timeAgo(snapshotAt))快照")
+                    .font(.system(size: 10)).foregroundStyle(Glass.amber.opacity(0.75))
+            }
+            if let isExpanded {
+                Spacer()
+                Text("剩\(Int((100 - peak).rounded()))%")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Glass.textSecondary)
+                Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Glass.textTertiary)
+                    .frame(width: 10)
+                    .accessibilityHidden(true)
+            }
+        }
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                LEDDot(color: Glass.load(peak), flashing: false, size: 9)
-                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Glass.textPrimary)
-                if let p = plan, !p.isEmpty {
-                    Text("· \(p)").font(.system(size: 11)).foregroundStyle(Glass.textTertiary)
+            if let isExpanded {
+                Button {
+                    isExpanded.wrappedValue.toggle()
+                } label: {
+                    header.contentShape(Rectangle())
                 }
-                if stale {
-                    Text("· \(timeAgo(snapshotAt))快照")
-                        .font(.system(size: 10)).foregroundStyle(Glass.amber.opacity(0.75))
+                .buttonStyle(.plain)
+                .help(isExpanded.wrappedValue ? "收起 \(name) 余量" : "展开 \(name) 余量")
+            } else {
+                header
+            }
+            if isExpanded?.wrappedValue ?? true {
+                VStack(alignment: .leading, spacing: 8) {
+                    rows()
                 }
+                .opacity(stale ? 0.55 : 1)   // dim a stale snapshot
             }
-            VStack(alignment: .leading, spacing: 8) {
-                rows()
-            }
-            .opacity(stale ? 0.55 : 1)   // dim a stale snapshot
         }
     }
 

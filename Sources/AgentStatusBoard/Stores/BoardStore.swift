@@ -5,7 +5,8 @@ import Foundation
 final class BoardStore: ObservableObject {
     /// Shared instance so the custom status-bar item and the dashboard window
     /// observe the same data.
-    static let shared = BoardStore()
+    static let shared = BoardStore(usagePresenceURL: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".agent-status-board/usage-seen.json"))
 
     @Published private(set) var snapshot = AgentSnapshot(tasks: [], refreshedAt: Date())
     @Published private(set) var isRefreshing = false
@@ -17,12 +18,16 @@ final class BoardStore: ObservableObject {
     /// Grok weekly usage, read passively from local files (never a grok process).
     @Published private(set) var grokUsage: GrokUsage?
     @Published private(set) var antigravityUsage: AntigravityUsage?
-    /// Whether each tool is present locally — a tool the user doesn't have gets
-    /// no usage row at all.
+    /// Local installation checks determine which providers to poll for usage.
     @Published private(set) var codexAvailable = false
     @Published private(set) var claudeAvailable = false
     @Published private(set) var grokAvailable = false
     @Published private(set) var antigravityAvailable = false
+    @Published private var shownSources: Set<AgentSource> = []
+    var codexShown: Bool { shownSources.contains(.codex) }
+    var claudeShown: Bool { shownSources.contains(.claudeCode) }
+    var grokShown: Bool { shownSources.contains(.grok) }
+    var antigravityShown: Bool { shownSources.contains(.antigravity) }
     /// Newer version available from the source GitHub repo, if any (drives the
     /// in-app "click to update" banner).
     @Published private(set) var availableUpdate: String?
@@ -35,6 +40,7 @@ final class BoardStore: ObservableObject {
     private let usageCollector = UsageCollector()
     private let antigravityUsageReader: AntigravityUsageReader
     private let updateChecker: UpdateChecker
+    private var usagePresence: UsagePresence
     private var updateAttempt: UpdateAttempt?
     private var lastUsageAt: Date = .distantPast
     private var lastClaudeUsageAt: Date = .distantPast
@@ -74,10 +80,12 @@ final class BoardStore: ObservableObject {
     init(collectors: [any TaskCollecting] = [
         SessionEventCollector()
     ], updateChecker: UpdateChecker = UpdateChecker(),
-       antigravityUsageReader: AntigravityUsageReader = AntigravityUsageReader()) {
+       antigravityUsageReader: AntigravityUsageReader = AntigravityUsageReader(),
+       usagePresenceURL: URL? = nil) {
         self.collectors = collectors
         self.updateChecker = updateChecker
         self.antigravityUsageReader = antigravityUsageReader
+        self.usagePresence = UsagePresence(fileURL: usagePresenceURL)
         self.updateAttempt = updateChecker.currentAttempt()
         refreshUpdateProgress()
     }
@@ -129,6 +137,7 @@ final class BoardStore: ObservableObject {
         activity = activityLog.recent(limit: 30)
         isRefreshing = false
         updateAvailability()
+        updateUsageVisibility(now: now)
         refreshUsageIfDue(now: now)
         if antigravityAvailable {
             Task { await refreshAntigravityUsageIfDue(now: Date(), force: forceUsage) }
@@ -154,8 +163,7 @@ final class BoardStore: ObservableObject {
         }
     }
 
-    /// Detect whether Codex / Claude Code are present locally, so we only show a
-    /// tool's usage when the user actually has it. Cheap existence checks.
+    /// Detect which tools are present locally before polling or displaying usage.
     private func updateAvailability() {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
@@ -172,6 +180,22 @@ final class BoardStore: ObservableObject {
         antigravityAvailable = AntigravitySessions.isAvailable()
     }
 
+    private func updateUsageVisibility(now: Date) {
+        let availability: [(AgentSource, Bool)] = [
+            (.codex, codexAvailable), (.claudeCode, claudeAvailable),
+            (.grok, grokAvailable), (.antigravity, antigravityAvailable)
+        ]
+        let available = Set(availability.compactMap { source, installed in installed ? source : nil })
+        let shown = usagePresence.shownSources(available: available, tasks: snapshot.tasks, now: now)
+        if shown != shownSources { shownSources = shown }
+    }
+
+    private func recordUsageReading(for source: AgentSource, at time: Date) {
+        let now = Date()
+        usagePresence.recordReading(for: source, at: time, now: now)
+        updateUsageVisibility(now: now)
+    }
+
     func refreshAntigravityUsageIfDue(now: Date, force: Bool = false) async {
         let interval: TimeInterval = force ? 60 : 300
         guard !antigravityUsageInFlight, now.timeIntervalSince(lastAntigravityUsageAt) >= interval else { return }
@@ -180,7 +204,10 @@ final class BoardStore: ObservableObject {
         defer { antigravityUsageInFlight = false }
         let reader = antigravityUsageReader
         let usage = await Task.detached(priority: .utility) { reader.read(now: now) }.value
-        if let usage { antigravityUsage = usage }
+        if let usage {
+            antigravityUsage = usage
+            recordUsageReading(for: .antigravity, at: usage.readAt)
+        }
     }
 
     /// Usage changes slowly; reparse the latest rollout at most every ~25s, off
@@ -209,13 +236,20 @@ final class BoardStore: ObservableObject {
                 // value instead; only use the snapshot before we ever have one
                 // (first load / offline at startup).
                 if let live = await collector.codexUsageLive() {
-                    await MainActor.run { self?.codexUsage = live }
+                    await MainActor.run {
+                        self?.codexUsage = live
+                        self?.recordUsageReading(for: .codex, at: live.snapshotAt)
+                    }
                     return
                 }
                 let hasValue = await MainActor.run { self?.codexUsage != nil }
                 if !hasValue, let snap = collector.codexUsage() {
-                    UsageCollector.log.info("codex usage: live unavailable, showing local snapshot")
-                    await MainActor.run { self?.codexUsage = snap }
+                    await MainActor.run {
+                        guard let self, self.codexUsage == nil else { return }
+                        UsageCollector.log.info("codex usage: live unavailable, using local snapshot")
+                        self.codexUsage = snap
+                        self.recordUsageReading(for: .codex, at: snap.snapshotAt)
+                    }
                 }
             }
         }
@@ -233,6 +267,7 @@ final class BoardStore: ObservableObject {
                     case .success(let usage):
                         self.claudeUsage = usage
                         self.claudeUsageError = nil
+                        self.recordUsageReading(for: .claudeCode, at: usage.snapshotAt)
                     case .failure(let error):
                         self.claudeUsageError = error.message
                         if error.invalidatesPreviousUsage { self.claudeUsage = nil }
@@ -246,7 +281,10 @@ final class BoardStore: ObservableObject {
             lastGrokUsageAt = now
             Task.detached(priority: .utility) { [weak self] in
                 let usage = UsageCollector.grokUsage()
-                await MainActor.run { self?.grokUsage = usage }
+                await MainActor.run {
+                    self?.grokUsage = usage
+                    if let usage { self?.recordUsageReading(for: .grok, at: usage.readAt) }
+                }
             }
         }
         // Check the source repo for a newer version hourly.

@@ -106,8 +106,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func balls() -> [Ball] {
         var out: [Ball] = []
-        func add(_ source: AgentSource, used usedPercent: Double?, _ available: Bool) {
-            guard available else { return }
+        func add(_ source: AgentSource, used usedPercent: Double?, _ shown: Bool) {
+            guard shown else { return }
             let used = max(0, min(100, usedPercent ?? 0))
             let remaining = 100 - used                                    // 余量（剩余，像电量）
             let (count, priority) = store.snapshot.toolSummary(for: source)
@@ -118,12 +118,12 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                             count: count, countColor: statusColor(priority)))
         }
         // Fixed left-to-right order is what tells the balls apart.
-        add(.codex, used: store.codexUsage?.short?.usedPercent, store.codexAvailable)
-        add(.claudeCode, used: store.claudeUsage?.short?.usedPercent, store.claudeAvailable)
+        add(.codex, used: store.codexUsage?.short?.usedPercent, store.codexShown)
+        add(.claudeCode, used: store.claudeUsage?.short?.usedPercent, store.claudeShown)
         // Grok has no 5-hour window: its ball carries the WEEKLY remaining.
-        add(.grok, used: store.grokUsage?.usedPercent, store.grokAvailable)
-        add(.antigravity, used: store.antigravityUsage?.ballWindow?.usedPercent, store.antigravityAvailable)
-        // No tool installed: one neutral ball carrying the aggregate live count.
+        add(.grok, used: store.grokUsage?.usedPercent, store.grokShown)
+        add(.antigravity, used: store.antigravityUsage?.ballWindow?.usedPercent, store.antigravityShown)
+        // With no provider balls, show one neutral ball carrying the aggregate live count.
         if out.isEmpty {
             out.append(Ball(fill: 0, body: neutral, reading: -1,
                             count: store.snapshot.liveCount(),

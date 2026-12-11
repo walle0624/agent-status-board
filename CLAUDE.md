@@ -4,7 +4,7 @@ macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) 
 需处理 / 已完成）和 5h/周用量**余额**。原生 Swift（SwiftUI + AppKit），Swift Package
 Manager，LSUIElement（无 Dock 图标）。以**源码**分发，各自本机编译 + 通过 GitHub 自更新。
 
-当前发布版本：**v1.37**（每版"为什么"见 `CHANGELOG.md`）。
+当前发布版本：**v1.38**（每版"为什么"见 `CHANGELOG.md`）。
 
 > **维护须知**：这份文件是本项目的"活文档"，会话进入此文件夹会自动加载它。凡是改动了
 > 编译 / 发版流程、关键约定或踩坑经验（包括上面的版本号），都要顺手同步更新这份 `CLAUDE.md`，
@@ -35,8 +35,8 @@ Hook 脚本写状态、Swift App 读状态。
 - `Services/UsageCollector.swift` —— Codex 用量（实时 `chatgpt.com/backend-api/wham/usage`）
   + CC 用量（Anthropic 限流响应头）+ Grok 周额度（`grokUsage`，只读本地文件、不起进程，见坑 11）。
 - `Services/AntigravityUsage.swift` —— 调用 `agy usage` 获取 Gemini 和 Claude/GPT 的 5 小时与周余量（见坑 12）。
-- `Stores/BoardStore.swift` —— `@Published` 状态、刷新循环、用量抓取节奏。
-- `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。每个已装工具一颗，
+- `Stores/BoardStore.swift` —— `@Published` 状态、刷新循环、用量抓取节奏、各工具显示与否（见坑 15）。
+- `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。每个已装工具一颗（账号失效的不算，见坑 15），
   靠固定顺序 Codex → CC → Grok → Antigravity 区分。Codex/CC 球是 5h 余量，Grok 球是周余量，
   Antigravity 球是 Gemini 5h 余量，缺 5h 数据时用 Gemini 周余量。
 - `Views/DesktopWidgetView.swift` —— 桌面悬浮窗。
@@ -182,6 +182,8 @@ Hook 脚本写状态、Swift App 读状态。
       后台最多一个命令在跑，cwd 是家目录，设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，stdin / stderr 接空设备，
       30 秒超时终止。只解析已知的四列 TSV 行（模型、周期、剩余百分比、可空重置时间），原始输出不入日志。
       Gemini 与 Claude/GPT 分别显示 5 小时和周余量。失败沿用上次成功读数，超 2 小时标快照并变暗。
+    - 组件余量区的 Antigravity 组**默认折叠**（v1.38，用户要的：它行数是别家的两三倍，太占地方）。
+      标题行右侧是最紧窗口的「剩N%」和箭头，点标题行切换。状态是视图 `@State`，不持久化，重启回到折叠。
 13. **3 秒刷新只重读变了的文件**（`Services/FileStampCache.swift`，单测 `RefreshCacheTests.swift`）。
     `sessions/` 里攒了 2,400+ 条记录（hook 只写不删，**别去删用户的记录文件**）。v1.36 每次刷新全部重读重解码，
     每个日期新建两个 `ISO8601DateFormatter`（ICU 很贵），刷新一次耗约 1 秒 CPU、每 3 秒冲到 50–99%。现在：
@@ -202,6 +204,19 @@ Hook 脚本写状态、Swift App 读状态。
     `TimelineView(.animation)` 默认跟屏幕刷新率（ProMotion 120 Hz），限到 30 fps。注意每一帧都会让
     SwiftUI 重新布局整个窗口（`NSHostingView.layout` → 整棵视图图），只有红球在动也一样，所以红色期间
     仍有约 12% CPU。
+15. **「已装」≠「显示」**（v1.38，`Services/UsagePresence.swift`，单测 `UsagePresenceTests.swift`）。
+    `*Available`（auth 文件在不在）只决定**要不要去查余量**；余量区和菜单栏水球看 `*Shown`。
+    同事账号被封后 App 没卸载，auth 文件还在，原来会一直显示旧读数或「重新授权」提示。
+    某工具**同时**满足两条就不显示：
+    ① 最近一次读数距今超过 3 天再加 1 小时。多出的 1 小时用来吸收写盘节流的误差，否则关机近 3 天再开会误藏；
+    ② `snapshot.tasks` 里它最近 3 天没有会话。
+    读数时间取读数自身的时间：Codex 本地 rollout 兜底快照按快照时间，Grok / Antigravity 按 `readAt`。
+    其中 Codex 快照没有合法时间戳的行直接跳过，**绝不拿当前时间顶替**，否则被封账号每次重启都会续命。
+    读数时间截到不晚于当前时间，文件里存着的未来时间按当前时间算，也可以被新读数覆盖。
+    从没读数就从 `firstSeen` 起算，即本功能第一次看到它已装的时间。
+    这两个时间持久化在 `~/.agent-status-board/usage-seen.json`：`lastReading` 只增不减，写盘节流 1 小时，原子写；
+    文件坏了当空记录。**隐藏期间照样查余量**，否则重新登录后回不来。
+    第 ② 条是为了不藏正在用的工具，例如没配 cc-token 的 CC，水球上还挂着进行中任务数。别删掉第 ② 条。
 
 ## 发版 / 分发
 - `VERSION` 文件是**版本单一来源**。App 每小时比对远端 `raw.githubusercontent.com/.../VERSION`

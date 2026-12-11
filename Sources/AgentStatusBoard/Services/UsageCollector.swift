@@ -114,7 +114,9 @@ struct UsageCollector: Sendable {
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any],
                   (payload["type"] as? String) == "token_count",
-                  let rl = payload["rate_limits"] as? [String: Any] else { continue }
+                  let rl = payload["rate_limits"] as? [String: Any],
+                  let timestamp = obj["timestamp"] as? String,
+                  let snapshotAt = ISO8601Parsing.date(from: timestamp) else { continue }
 
             func window(_ key: String) -> UsageWindow? {
                 guard let w = rl[key] as? [String: Any],
@@ -125,13 +127,12 @@ struct UsageCollector: Sendable {
                                    resetsAt: Date(timeIntervalSince1970: reset))
             }
 
-            let ts = (obj["timestamp"] as? String).flatMap(Self.parseTimestamp) ?? Date()
             return ProviderUsage(
                 source: .codex,
                 plan: rl["plan_type"] as? String,
                 short: window("primary"),
                 long: window("secondary"),
-                snapshotAt: ts
+                snapshotAt: snapshotAt
             )
         }
         return nil
@@ -144,15 +145,6 @@ struct UsageCollector: Sendable {
         let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
         try? h.seek(toOffset: start)
         return try? h.readToEnd()
-    }
-
-    private static func parseTimestamp(_ s: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: s)
     }
 
     // MARK: Claude Code (live, via unified rate-limit response headers)
@@ -420,7 +412,7 @@ extension UsageCollector {
     static func parseGrokBillingLine(_ data: Data) -> GrokUsage? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (obj["msg"] as? String) == grokBillingMessage,
-              let readAt = (obj["ts"] as? String).flatMap(parseTimestamp),
+              let readAt = (obj["ts"] as? String).flatMap(ISO8601Parsing.date(from:)),
               let ctx = obj["ctx"] as? [String: Any],
               let config = ctx["config"] as? [String: Any] else { return nil }
         let raw = config["creditUsagePercent"]
@@ -436,7 +428,7 @@ extension UsageCollector {
         let end = (period?["end"] as? String) ?? (config["billingPeriodEnd"] as? String)
         return GrokUsage(
             usedPercent: min(100, max(0, used)),
-            resetsAt: end.flatMap(parseTimestamp),
+            resetsAt: end.flatMap(ISO8601Parsing.date(from:)),
             plan: (ctx["subscriptionTier"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             readAt: readAt
         )
