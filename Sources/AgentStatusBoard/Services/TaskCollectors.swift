@@ -11,15 +11,7 @@ extension JSONDecoder.DateDecodingStrategy {
         let container = try decoder.singleValueContainer()
         let value = try container.decode(String.self)
 
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) {
-            return date
-        }
-
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let date = plain.date(from: value) {
+        if let date = ISO8601Parsing.date(from: value) {
             return date
         }
 
@@ -27,5 +19,36 @@ extension JSONDecoder.DateDecodingStrategy {
             in: container,
             debugDescription: "Invalid ISO8601 date: \(value)"
         )
+    }
+}
+
+/// ISO 8601 internet date-time parsing: with fractional seconds first, then
+/// whole seconds. The two formatters are built once and reused — building an
+/// `ISO8601DateFormatter` is the expensive (ICU) part, and doing it twice per
+/// value made decoding every hook record dominate the refresh. They're used
+/// under a lock, so this is safe from any thread.
+enum ISO8601Parsing {
+    static func date(from string: String) -> Date? {
+        shared.date(from: string)
+    }
+
+    private static let shared = Formatters()
+
+    private final class Formatters: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+        private let plain: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
+
+        func date(from string: String) -> Date? {
+            lock.withLock { fractional.date(from: string) ?? plain.date(from: string) }
+        }
     }
 }

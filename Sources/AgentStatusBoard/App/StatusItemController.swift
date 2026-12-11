@@ -18,6 +18,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var animationTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
 
+    /// Frames already drawn for the current ball state. The water wave is the
+    /// only moving part and it's periodic (phase = t × 2.3 rad/s), so at 15 fps
+    /// a state only ever shows `wavePhases` distinct images: each is drawn once
+    /// by `renderImage` and reused until something on the balls changes (a
+    /// count, a quota reading, a color, the bar height, the screen scale).
+    /// Redrawing every frame (text layout, gradients) cost ~6–7% CPU nonstop.
+    private var frameKey: FrameKey?
+    private var frames: [Int: NSImage] = [:]
+    /// One wave cycle (2π / 2.3 s ≈ 2.73 s) at the 15 fps timer ≈ 41 frames.
+    private static let wavePhases = 41
+
     // Bright traffic-light palette (亮色系).
     private let brightGreen = NSColor(srgbRed: 0.24, green: 0.85, blue: 0.42, alpha: 1)
     private let brightAmber = NSColor(srgbRed: 1.00, green: 0.74, blue: 0.20, alpha: 1)
@@ -70,7 +81,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     // MARK: - Per-tool ball specs
 
-    private struct Ball {
+    private struct Ball: Equatable {
         let fill: Double          // 0…1 — 5h quota REMAINING (water level; drains as used)
         let body: NSColor         // load color (bright): green full → red almost out
         let reading: Int          // 5h remaining % — the big number inside (<0 → none)
@@ -123,8 +134,33 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     // MARK: - Drawing
 
+    /// What the frames depend on besides the wave phase.
+    private struct FrameKey: Equatable {
+        let balls: [Ball]
+        let barHeight: CGFloat
+        let scale: CGFloat
+    }
+
     private func redraw() {
-        statusItem.button?.image = renderImage(balls: balls(), time: CACurrentMediaTime())
+        let key = FrameKey(balls: balls(), barHeight: NSStatusBar.system.thickness,
+                           scale: statusItem.button?.window?.backingScaleFactor ?? 0)
+        if key != frameKey {
+            frameKey = key
+            frames.removeAll(keepingCapacity: true)
+        }
+        // The wave phase, snapped to one of `wavePhases` steps per cycle (at
+        // most half a 15 fps step off — under 0.1 px of wave height).
+        let n = Self.wavePhases
+        let cycle = 2 * Double.pi / 2.3
+        let index = Int((CACurrentMediaTime() / cycle * Double(n)).rounded()) % n
+        let image: NSImage
+        if let cached = frames[index] {
+            image = cached
+        } else {
+            image = renderImage(balls: key.balls, time: Double(index) * cycle / Double(n))
+            frames[index] = image
+        }
+        if statusItem.button?.image !== image { statusItem.button?.image = image }
     }
 
     private func renderImage(balls: [Ball], time t: Double) -> NSImage {

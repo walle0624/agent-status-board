@@ -4,7 +4,7 @@ macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) 
 需处理 / 已完成）和 5h/周用量**余额**。原生 Swift（SwiftUI + AppKit），Swift Package
 Manager，LSUIElement（无 Dock 图标）。以**源码**分发，各自本机编译 + 通过 GitHub 自更新。
 
-当前发布版本：**v1.36**（每版"为什么"见 `CHANGELOG.md`）。
+当前发布版本：**v1.37**（每版"为什么"见 `CHANGELOG.md`）。
 
 > **维护须知**：这份文件是本项目的"活文档"，会话进入此文件夹会自动加载它。凡是改动了
 > 编译 / 发版流程、关键约定或踩坑经验（包括上面的版本号），都要顺手同步更新这份 `CLAUDE.md`，
@@ -56,8 +56,17 @@ Hook 脚本写状态、Swift App 读状态。
    带 `thread_source: "automation"`（交互会话是 `"user"`）。**这是用户特意要的**（不想在看板上
    看到每日 sync/backup 定时任务）——别"修回来"。**CC 侧同理**：launchd 定时任务用 `claude -p`
    起的无头会话，继承 launchd 的工作目录 `/`（交互会话永远在某个项目目录里），记录 cwd 为
-   `"/"` 的会被 `ccIsHidden` 隐藏——同样是用户特意要的，别"修回来"。规则**故意只认 `/` 这一条**，
+   `"/"` 的会被 `ccIsHidden` 隐藏——同样是用户特意要的，别"修回来"。cwd 规则**故意只认 `/` 这一条**，
    其它路径（含空 cwd）一律 fail-open 照常显示，绝不误隐真实会话。
+   **脚本起的 `claude -p`（v1.37，用户要的）**：横评脚本在 `$TMPDIR/ws.XXXXXX` 临时目录里起 Claude 答题 / 判分，
+   一晚几十个，会话名只有 `ws.xxxxxx`。`ccHeadIsHeadless` 读 transcript **开头**（追加写、开头不变，按 stat 戳缓存，
+   只查本来要显示的行，最多读 1 MB）判"程序起的"，三条信号任一即隐藏：`derived-from` 里父会话 `via: "subprocess"`
+   （在别的 CC 会话的 shell 里跑的 claude，首条提示写入前就有）；首条 `user` 记录 `entrypoint == "sdk-cli"`
+   （终端 / launchd 的 `claude -p`）；首条 `user` 记录 `turnOrigin == "sdk"` **且** `entrypointInherited == true`。
+   **单看 `turnOrigin == "sdk"` 会误隐真会话**：桌面端从一个会话另开的会话（关联会话、worktree 会话，首条是
+   "Background (from the session that started this one)" 或 "Linked sessions now"）首条也是 `sdk`，但 entrypoint
+   是自己的 `claude-desktop`、不是继承的——真机记录上实测出 12 个，别放宽回去。首条提示还没写完（没有换行）→ 未定、
+   不缓存、照常显示，下一轮再看。
 5. **用量·Codex**：优先实时 `wham/usage`；抓取偶发失败时**保留上次实时值、不要退回本地 rollout
    快照**（快照数字不一样、偏低）。`wham/usage` ≠ rollout 的 `token_count`，是两个不同指标。
 6. 菜单栏水球显示 5h **余量**（100 − used），随消耗 green→amber→red。
@@ -173,6 +182,26 @@ Hook 脚本写状态、Swift App 读状态。
       后台最多一个命令在跑，cwd 是家目录，设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，stdin / stderr 接空设备，
       30 秒超时终止。只解析已知的四列 TSV 行（模型、周期、剩余百分比、可空重置时间），原始输出不入日志。
       Gemini 与 Claude/GPT 分别显示 5 小时和周余量。失败沿用上次成功读数，超 2 小时标快照并变暗。
+13. **3 秒刷新只重读变了的文件**（`Services/FileStampCache.swift`，单测 `RefreshCacheTests.swift`）。
+    `sessions/` 里攒了 2,400+ 条记录（hook 只写不删，**别去删用户的记录文件**）。v1.36 每次刷新全部重读重解码，
+    每个日期新建两个 `ISO8601DateFormatter`（ICU 很贵），刷新一次耗约 1 秒 CPU、每 3 秒冲到 50–99%。现在：
+    记录解码结果、CC transcript 的 `ccDetail`、Codex rollout 的 `codexIsHidden`、`activity.jsonl` 尾部，
+    都按 stat 戳（设备 + inode + 大小 + mtime/ctime 纳秒）缓存，戳不变就不读。**先 stat 再读**，写入撞上读取
+    最多下一轮多读一次，不会留下旧值（rename 也会改 ctime）。路径是符号链接时，链接自身的 inode 和 ctime 也算进
+    戳里，读取中途换掉链接再换回同一目标也能发现。stat 失败（例如 `deny readattr` 的 ACL：读得到、stat 不了）
+    就不缓存、每轮照旧直接读。读失败不缓存（下一轮重试），解码失败缓存到文件变。这一轮没再见到的路径会被清掉
+    （删掉的文件随之消失）。依赖 `now`、names.json、存活会话列表的判断仍然每轮重算，看板显示不变。
+    前提是写入方走 write / rename（record.sh、classify.py、SessionDismiss 都是）；经共享内存映射写、没 msync
+    的话时间戳不变，缓存看不到。CC / Codex 的根目录可注入（`claudeProjectsDir`、`codexSessionsDir`），供单测用。
+    日期一律走 `ISO8601Parsing.date(from:)`（两个格式器只建一次，加锁共用），别再按值新建格式器。
+    **没有按 `updatedAt` 提前丢弃旧记录**：CC 的 running 记录可以被 transcript 的新活动"救活"，单看记录时间会误隐。
+14. **动画别每帧重画**（只省 CPU，画面不变）。菜单栏水球：15 fps 定时器，每帧都重新排版数字、画渐变，
+    常驻约 6–9% CPU。水波是周期运动（相位 = t × 2.3），15 fps 下一个状态只有约 41 帧不同的画面：
+    `StatusItemController.redraw()` 把相位取整到这 41 档，每档用 `renderImage` 画一次后缓存，
+    球的内容（计数、余量、颜色）、菜单栏高度、屏幕倍率变了才清缓存，降到约 1%。门面红球的呼吸：
+    `TimelineView(.animation)` 默认跟屏幕刷新率（ProMotion 120 Hz），限到 30 fps。注意每一帧都会让
+    SwiftUI 重新布局整个窗口（`NSHostingView.layout` → 整棵视图图），只有红球在动也一样，所以红色期间
+    仍有约 12% CPU。
 
 ## 发版 / 分发
 - `VERSION` 文件是**版本单一来源**。App 每小时比对远端 `raw.githubusercontent.com/.../VERSION`

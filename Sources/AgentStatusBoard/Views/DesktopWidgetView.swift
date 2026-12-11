@@ -953,7 +953,10 @@ private struct LEDDot: View {
         if flashing {
             // The one moving thing in the window: the needs-you orb's glow
             // breathing on a slow 2.4s sine. Everything else is still.
-            TimelineView(.animation) { ctx in
+            // 30 fps is plenty for a 2.4 s breath (≈2% glow change per frame);
+            // the default follows the display — 120 Hz on ProMotion — and cost
+            // ~15% CPU for as long as anything was red.
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let phase = (sin(t * 2 * .pi / 2.4) + 1) / 2   // 0…1, 2.4s period
                 sphere(glow: 0.55 + 0.45 * phase)              // 0.55…1.0
