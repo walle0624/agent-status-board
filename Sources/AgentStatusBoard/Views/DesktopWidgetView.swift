@@ -74,6 +74,7 @@ struct DesktopWidgetView: View {
     var inPopover: Bool = false
     @State private var appeared = false
     @State private var antigravityUsageExpanded = false
+    @State private var recentDoneExpanded = false
 
     private var snapshot: AgentSnapshot { store.snapshot }
     /// The statuses that put a row in the red "needs you" block — and the only
@@ -538,13 +539,33 @@ struct DesktopWidgetView: View {
     /// Finished sessions. `recentDone` adapts the content (active → this burst's
     /// completions; idle ≥1h → the last-5 resume list); the header stays
     /// "最近完成", and each row's timestamp shows how recent it is. Rows are
-    /// clickable to reopen the session.
+    /// clickable to reopen the session. Collapsed by default — with many
+    /// sessions the list pushed 余量 off the bottom of the screen — so only the
+    /// header shows until clicked; view-local, back to collapsed on relaunch.
     private var recentDoneBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
             Hairline()
-            sectionTitle("最近完成 · \(recentDone.count)")
-            ForEach(recentDone) { task in
-                sessionRow(task, color: Glass.green, detail: doneDetail(task), detailLines: 1)
+            Button {
+                recentDoneExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    sectionTitle("最近完成 · \(recentDone.count)")
+                    Spacer()
+                    Image(systemName: recentDoneExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Glass.textTertiary)
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(recentDoneExpanded ? "收起最近完成" : "展开最近完成")
+            .accessibilityValue(recentDoneExpanded ? "已展开" : "已折叠")
+            if recentDoneExpanded {
+                ForEach(recentDone) { task in
+                    sessionRow(task, color: Glass.green, detail: doneDetail(task), detailLines: 1)
+                }
             }
         }
     }
@@ -694,6 +715,7 @@ struct DesktopWidgetView: View {
                 }
                 .buttonStyle(.plain)
                 .help(isExpanded.wrappedValue ? "收起 \(name) 余量" : "展开 \(name) 余量")
+                .accessibilityValue(isExpanded.wrappedValue ? "已展开" : "已折叠")
             } else {
                 header
             }

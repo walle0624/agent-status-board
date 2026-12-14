@@ -4,7 +4,7 @@ macOS 菜单栏水球 + 桌面悬浮窗，实时显示 Codex / Claude Code (CC) 
 需处理 / 已完成）和 5h/周用量**余额**。原生 Swift（SwiftUI + AppKit），Swift Package
 Manager，LSUIElement（无 Dock 图标）。以**源码**分发，各自本机编译 + 通过 GitHub 自更新。
 
-当前发布版本：**v1.38**（每版"为什么"见 `CHANGELOG.md`）。
+当前发布版本：**v1.39**（每版"为什么"见 `CHANGELOG.md`）。
 
 > **维护须知**：这份文件是本项目的"活文档"，会话进入此文件夹会自动加载它。凡是改动了
 > 编译 / 发版流程、关键约定或踩坑经验（包括上面的版本号），都要顺手同步更新这份 `CLAUDE.md`，
@@ -39,7 +39,8 @@ Hook 脚本写状态、Swift App 读状态。
 - `App/StatusItemController.swift` —— 菜单栏液态玻璃水球（Core Graphics 自绘）。每个已装工具一颗（账号失效的不算，见坑 15），
   靠固定顺序 Codex → CC → Grok → Antigravity 区分。Codex/CC 球是 5h 余量，Grok 球是周余量，
   Antigravity 球是 Gemini 5h 余量，缺 5h 数据时用 Gemini 周余量。
-- `Views/DesktopWidgetView.swift` —— 桌面悬浮窗。
+- `Views/DesktopWidgetView.swift` —— 桌面悬浮窗。「最近完成」（v1.39）和余量区的 Antigravity 组（v1.38）**默认折叠**，
+  点标题行展开。这是用户要的：会话一多，列表会把余量区挤出屏幕。状态是视图 `@State`，不持久化，重启回到折叠。别改成默认展开。
 - `Views/StatusViews.swift` —— 状态视觉件（玻璃 LED 等）。
 
 ## 关键约定 & 坑（改这些地方前必看）
